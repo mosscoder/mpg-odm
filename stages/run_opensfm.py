@@ -57,6 +57,8 @@ class ODMOpenSfMStage(types.ODM_Stage):
             return
 
         # Stats are computed in the local CRS (before geoprojection)
+        to_map = reconstruction.is_georeferenced() and (not io.file_exists(tree.opensfm_topocentric_reconstruction) or self.rerun())
+        wait_for_stats = lambda: None
         if not args.skip_report:
 
             # TODO: this will fail to compute proper statistics if
@@ -64,12 +66,14 @@ class ODMOpenSfMStage(types.ODM_Stage):
             # rerun without --skip-report a --rerun-* parameter (due to the reconstruction.json file)
             # being replaced below. It's an isolated use case.
 
-            octx.export_stats(self.rerun())
+            # MPG: when the solve is converted to map coordinates below, the stats run beside that, in the background,
+            # on a view of this folder that keeps the level-frame solve (osfm.start_stats); the stage waits at its end
+            wait_for_stats = octx.export_stats(self.rerun(), background=to_map)
         
         self.update_progress(75)
 
         # We now switch to a geographic CRS
-        if reconstruction.is_georeferenced() and (not io.file_exists(tree.opensfm_topocentric_reconstruction) or self.rerun()):
+        if to_map:
             # Exact unless --stock-georef asks for ODM's linear step (--exact-georef, the old opt-in, changes nothing).
             exact_georef = not args.stock_georef
             if exact_georef:
@@ -253,6 +257,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
             else:
                 log.ODM_WARNING("Found a valid PLY reconstruction in %s" % output_file)
 
+        wait_for_stats()                        # MPG: the stats started in the background above, before anything is removed
         cleanup_disk_space()
 
         if args.optimize_disk_space:

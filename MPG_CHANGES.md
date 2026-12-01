@@ -33,6 +33,7 @@ Licence: AGPL-3.0, as ODM.
 | Fast match saves | Matches saved at gzip level 1, not 9: 23 s to 0.2 s at 200 photos, files 5% bigger | Always on | OpenSfM `dataset.py` |
 | Uncompressed working images | Undistorted photos saved without compression: 0.62 s to 0.03 s per photo, 63 MB each instead of 42 | Always on | OpenSfM `io.py` |
 | Parallel texture saves | Texture images saved in parallel at PNG level 1: `texrecon` 129 s to 59 s | Always on | texrecon `material_lib.cpp` |
+| Report statistics in the background | Right after the camera solve, OpenSfM's `compute_statistics` worked out the report's statistics on one core while every later step waited: about 6 minutes in summer 2026 mission 14, before the solve check and the start of band registration. Only the reports read what it writes. It now runs in the background while the solve is converted to map coordinates and the stage goes on, and the stage waits for it at its end, before anything is removed. It runs on a view of the OpenSfM folder: links to every entry, except `reconstruction.json`, a hard link to the level-frame solve, so it keeps reading that solve after the stage renames it. On summer 2025 mission 10's solve (1,940 photos), what the later steps waited for went from 338 s to 63 s; the map-coordinate solve and every other file were the same, and the statistics differed only in the numbers OpenSfM draws from unseeded random samples, which differ as much between two runs in the old order. Runs only when the solve is converted in the same call. Not yet run in a mission | Always on | ODM `osfm.py`, `run_opensfm.py` |
 | GPU matcher option | Descriptor matching in PyTorch (MPS, CUDA or CPU). ODM's environment has no PyTorch, so the pairs go to `contrib/torch_match/torch_match.py`, run by the Python named in `MPG_TORCH_PYTHON`. No clear gain over the CPU matcher in our tests; kept to explore further | `--matcher-type torch`, off | ODM `config.py`, `osfm.py`; OpenSfM `matching.py`, new `torch_matcher.py`; `contrib/torch_match/` |
 
 ### Memory and disk
@@ -68,7 +69,7 @@ Licence: AGPL-3.0, as ODM.
 
 ## Size of the changes
 
-About 859 lines added and 98 removed in 39 files, which is about 0.8% of the roughly 111,000 lines in the parts
+About 948 lines added and 101 removed in 39 files, which is about 0.9% of the roughly 111,000 lines in the parts
 touched. Untouched: OpenMVS (depth maps and fusion), the meshing programs, PDAL, GDAL, DEMs, and OpenSfM's feature
 finding and core bundle adjustment.
 

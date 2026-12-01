@@ -3,6 +3,7 @@ OpenSfM related utils
 """
 
 import os, shutil, sys, json, argparse, copy
+import atexit, signal, threading
 import yaml
 import numpy as np
 import pyproj
@@ -586,13 +587,93 @@ class OSFMContext:
         else:
             log.ODM_WARNING("Tried to update configuration, but %s does not exist." % cfg_file)
 
-    def export_stats(self, rerun=False):
+    def export_stats(self, rerun=False, background=False):
+        """compute_statistics, for the report. With background (MPG) it is started on a view of this folder
+        (start_stats) and not waited for here. Returns a function that waits for it (it does nothing otherwise)."""
         log.ODM_INFO("Export reconstruction stats")
         stats_path = self.path("stats", "stats.json")
         if not os.path.exists(stats_path) or rerun:
+            if background:
+                return self.start_stats()
             self.run("compute_statistics --diagram_max_points 100000")
         else:
             log.ODM_WARNING("Found existing reconstruction stats %s" % stats_path)
+        return lambda: None
+
+    def stats_view_path(self):
+        return os.path.normpath(self.opensfm_project_path) + "_stats_view"
+
+    def make_stats_view(self):
+        """A folder beside this one in which every entry is a relative symbolic link to this folder's entry of the same
+        name, except reconstruction.json: a hard link to the current (level-frame) solve. A hard link names the file
+        itself, so it keeps pointing at the level-frame solve after the stage renames it to
+        reconstruction.topocentric.json and puts the map-coordinate solve in its place. stats/, reports/ and
+        profile.log are made here first, so everything compute_statistics writes lands in this folder, as before."""
+        view = self.stats_view_path()
+        self.remove_stats_view()
+        for name, is_dir in (("stats", True), ("reports", True), ("profile.log", False)):
+            p = self.path(name)
+            if not os.path.lexists(p):
+                if is_dir:
+                    os.makedirs(p)
+                else:
+                    open(p, "a").close()
+        os.makedirs(view)
+        rel = os.path.relpath(self.opensfm_project_path, view)
+        for entry in sorted(os.listdir(self.opensfm_project_path)):
+            if entry != "reconstruction.json":
+                os.symlink(os.path.join(rel, entry), os.path.join(view, entry))
+        os.link(self.path("reconstruction.json"), os.path.join(view, "reconstruction.json"))
+        return view
+
+    def remove_stats_view(self):
+        """The view's links removed (never what they point at), then the view."""
+        view = self.stats_view_path()
+        if os.path.lexists(view):
+            for entry in os.listdir(view):
+                os.unlink(os.path.join(view, entry))
+            os.rmdir(view)
+
+    def start_stats(self):
+        """compute_statistics in the background (MPG), on the view (make_stats_view), so the stage converts the solve to
+        map coordinates and renames it meanwhile; until now every later step waited about 6 minutes for it. It writes
+        only into stats/ and reports/, which only the report reads. Tested on summer 2025 mission 10's solve
+        (2026-11-30): the map-coordinate solve and every other file the same, the statistics as before apart from the
+        numbers OpenSfM draws from unseeded random samples, which differ between any two runs. Returns a function that
+        waits for it, removes the view and raises if it failed. Should ODM exit before that, it is stopped."""
+        view = self.stats_view_path()
+        self.make_stats_view()
+        log.ODM_INFO("Computing the reconstruction stats in the background, on %s" % view)
+        failed = []
+
+        def work():
+            try:
+                OSFMContext(view).run("compute_statistics --diagram_max_points 100000")
+            except Exception as e:
+                failed.append(e)
+
+        def stop():
+            for p in list(system.running_subprocesses):
+                if view in str(p.args) and p.poll() is None:
+                    try:
+                        os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+                    except OSError:
+                        pass
+
+        t = threading.Thread(target=work, name="compute_statistics", daemon=True)
+        atexit.register(stop)
+        t.start()
+
+        def wait():
+            if t.is_alive():
+                log.ODM_INFO("Waiting for the reconstruction stats")
+            t.join()
+            atexit.unregister(stop)
+            self.remove_stats_view()
+            if failed:
+                raise failed[0]
+
+        return wait
 
     def export_report(self, report_path, odm_stats, rerun=False):
         log.ODM_INFO("Exporting report to %s" % report_path)
